@@ -59,7 +59,7 @@ Fork tests need a Base Sepolia RPC and are named with `Fork`.
 
 ## Deploy
 
-`deploy/deploy.sh` publishes the v1 implementation, the beacon, and the proxy at the CREATE2 addresses above. The beacon owner is read from a Ledger. The deployer key pays gas and is not the owner. A later implementation is published at its own address, and the beacon owner calls `upgradeTo`. The proxy address does not change.
+`deploy/deploy.sh` publishes the v1 implementation, the beacon, and the proxy at the CREATE2 addresses above. The beacon owner is Ledger path `m/44'/60'/8'/0/0`. The deployer at `m/44'/60'/5'/0/0` pays gas and is not the owner. A later implementation is published at its own address, and the beacon owner calls `upgradeTo`. The proxy address does not change.
 
 ```bash
 deploy/deploy.sh --rpc-url https://sepolia.base.org

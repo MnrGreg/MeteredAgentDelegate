@@ -4,23 +4,23 @@
 # addresses on every chain. EIP-7702 authorizations point at the proxy.
 #
 # The beacon owner is read from a Ledger at m/44'/60'/8'/0/0. That key does
-# not sign this deployment. The deployer key pays gas and is passed in at run
-# time. It is not stored in this file.
+# not sign this deployment. The deployer at m/44'/60'/5'/0/0 pays gas and
+# signs the CREATE2 factory transactions.
 #
 # Usage:
 #   deploy/deploy.sh --rpc-url https://sepolia.base.org
 #   deploy/deploy.sh --rpc-url https://sepolia.base.org --broadcast
 #
 # A run without --broadcast prints the addresses and what is already deployed.
-# With --broadcast, the deployer key is taken from PRIVATE_KEY, from
-# --private-key, or from a hidden prompt. The prompt is not written to shell
-# history. --private-key is.
+# With --broadcast, confirm each factory transaction on the Ledger.
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 FACTORY=0x4e59b44847b379578588920cA78FbF26c0B4956C
 OWNER_PATH="m/44'/60'/8'/0/0"
 EXPECTED_OWNER=0x0889eaC513517720F31486649830369A2EAa887F
+DEPLOYER_PATH="m/44'/60'/5'/0/0"
+EXPECTED_DEPLOYER=0x2260b08c0ad20622E4DEf9CC799f3Fdb611C6a1c
 
 IMPL_SALT=0x2505db055df3be58cb63764288afea1da349f2cf0ab19b2c2058aa1ea0bb5429
 BEACON_SALT=0x9b4b09af30d93488d8e7a55d8d9ae8e6a0c69c2dbed95e23854f98dafedc0459
@@ -39,15 +39,13 @@ PROXY=0xCA9F40B3B21fA0a8e853b615FD1A7D30cDBFa4E9
 RPC=""
 BROADCAST=0
 GAS_LIMIT=15000000
-KEY="${PRIVATE_KEY:-}"
 
 usage() {
   cat <<'EOF'
-Usage: deploy/deploy.sh --rpc-url URL [--broadcast] [--private-key KEY] [--gas-limit N]
+Usage: deploy/deploy.sh --rpc-url URL [--broadcast] [--gas-limit N]
 
 Reads the beacon owner from Ledger path m/44'/60'/8'/0/0.
-The deployer key pays gas. Pass PRIVATE_KEY, --private-key, or type it at
-the --broadcast prompt. Without --broadcast, nothing is sent.
+The deployer at m/44'/60'/5'/0/0 pays gas. Without --broadcast, nothing is sent.
 EOF
 }
 
@@ -94,16 +92,32 @@ has_code() {
   [[ "$code" != "0x" ]]
 }
 
+wait_for_code() {
+  local addr="$1" label="$2" i
+  for i in $(seq 1 20); do
+    if has_code "$addr"; then
+      return 0
+    fi
+    sleep 1
+  done
+  die "$label missing at $addr after the factory transaction"
+}
+
+ledger_addr() {
+  local deriv="$1" expected="$2" raw addr
+  if ! raw=$(cast wallet address --ledger --mnemonic-derivation-path "$deriv"); then
+    die "Could not read the Ledger. Unlock it, open the Ethereum app, and quit Ledger Live."
+  fi
+  addr=$(one_addr "$raw")
+  [[ -n "$addr" ]] || die "Ledger did not return an address at $deriv"
+  require_addr "$addr" "$expected" "Ledger $deriv"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rpc-url)
       [[ $# -ge 2 ]] || die "missing value for --rpc-url"
       RPC="$2"
-      shift 2
-      ;;
-    --private-key)
-      [[ $# -ge 2 ]] || die "missing value for --private-key"
-      KEY="$2"
       shift 2
       ;;
     --gas-limit)
@@ -130,19 +144,15 @@ command -v cast >/dev/null || die "cast is not on PATH"
 command -v forge >/dev/null || die "forge is not on PATH"
 [[ -f "$ROOT/foundry.toml" ]] || die "foundry.toml missing under $ROOT"
 
-trap 'unset KEY' EXIT
-
 chain=$(cast chain-id --rpc-url "$RPC")
 factory_code=$(code_at "$FACTORY")
 [[ "$factory_code" != "0x" ]] || die "CREATE2 factory $FACTORY has no code on chain $chain"
 
 echo "Confirm the beacon owner on the Ledger ($OWNER_PATH)."
-if ! owner_raw=$(cast wallet address --ledger --mnemonic-derivation-path "$OWNER_PATH"); then
-  die "Could not read the Ledger. Unlock it, open the Ethereum app, and quit Ledger Live."
-fi
-owner=$(one_addr "$owner_raw")
-[[ -n "$owner" ]] || die "Ledger did not return an address at $OWNER_PATH"
-owner=$(require_addr "$owner" "$EXPECTED_OWNER" "Ledger $OWNER_PATH")
+owner=$(ledger_addr "$OWNER_PATH" "$EXPECTED_OWNER")
+echo "Confirm the deployer on the Ledger ($DEPLOYER_PATH)."
+deployer=$(ledger_addr "$DEPLOYER_PATH" "$EXPECTED_DEPLOYER")
+[[ "$deployer" != "$owner" ]] || die "deployer $deployer is the beacon owner. The owner key stays on a different Ledger path."
 
 cd "$ROOT"
 
@@ -187,6 +197,8 @@ state_of() {
 echo "chain              $chain"
 echo "beacon owner       $owner"
 echo "owner path         $OWNER_PATH"
+echo "deployer           $deployer"
+echo "deployer path      $DEPLOYER_PATH"
 echo "implementation     $IMPL  $(state_of "$IMPL")"
 echo "beacon             $BEACON  $(state_of "$BEACON")"
 echo "proxy              $PROXY  $(state_of "$PROXY")"
@@ -200,11 +212,13 @@ deploy_one() {
   fi
   local payload
   payload=$(cast concat-hex "$salt" "$init")
+  echo "Confirm the $name deployment on the Ledger ($DEPLOYER_PATH)."
   cast send "$FACTORY" "$payload" \
-    --private-key "$KEY" \
+    --ledger \
+    --mnemonic-derivation-path "$DEPLOYER_PATH" \
     --rpc-url "$RPC" \
     --gas-limit "$GAS_LIMIT"
-  has_code "$addr" || die "$name missing at $addr after the factory transaction"
+  wait_for_code "$addr" "$name"
   echo "$name deployed at $addr"
 }
 
@@ -240,23 +254,11 @@ if [[ "$BROADCAST" -eq 0 ]]; then
   exit 0
 fi
 
-if [[ -z "$KEY" ]]; then
-  read -r -s -p "Deployer private key: " KEY </dev/tty
-  printf '\n' >/dev/tty
-fi
-KEY=$(echo "$KEY" | tr -d '[:space:]')
-[[ "$KEY" =~ ^0x[0-9a-fA-F]{64}$ ]] || die "deployer private key must be a 0x-prefixed 32-byte hex string"
-
-deployer=$(cast wallet address --private-key "$KEY")
-deployer=$(checksum "$deployer")
-[[ "$deployer" != "$owner" ]] || die "deployer $deployer is the beacon owner. Pass a different key. The owner key stays on the Ledger."
-
 balance=$(cast balance "$deployer" --rpc-url "$RPC")
 min=1000000000000000
 if [[ "$balance" -lt "$min" ]]; then
   die "deployer $deployer has $balance wei on chain $chain. It needs enough for three CREATE2 deployments."
 fi
-echo "deployer           $deployer"
 
 deploy_one "implementation" "$IMPL" "$IMPL_SALT" "$impl_init"
 deploy_one "beacon" "$BEACON" "$BEACON_SALT" "$beacon_init"
@@ -264,4 +266,4 @@ deploy_one "proxy" "$PROXY" "$PROXY_SALT" "$proxy_init"
 verify
 
 echo "Deployed. Point EIP-7702 authorizations at $PROXY."
-echo "The beacon still points at implementation v1. Run deploy/upgrade.sh to publish v2, then send upgradeTo from the Ledger."
+echo "The beacon still points at implementation v1. Run deploy/upgrade.sh to publish v3, then send upgradeTo from the Ledger."
