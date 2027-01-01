@@ -47,13 +47,20 @@ contract MeteredAgentBeaconTest is MeteredAgentFixtures {
 
         bytes32 v2Salt = keccak256("Metered agent delegate.v2");
         assertEq(v2Salt, 0xf610b0dd80b704ec8557418c5efdc0dafd26414491402a918f42f8a7b48267d6);
-        // v2 is the shared-cap bytecode already published at this address.
-        // Current source blocks agent ETH sends and is a later implementation.
         assertEq(
             vm.computeCreate2Address(
                 v2Salt, 0xe4cd372c45944ddf80f96f444ab6b3118bbad4ce152c8c667da2d17e65df6ad4, FACTORY
             ),
             0x49a7251b7445C59BD1B5e194982347dad65dFf7F
+        );
+
+        bytes32 v3Salt = keccak256("Metered agent delegate.v3");
+        assertEq(v3Salt, 0x2af3401795db3b614b14caf5757a63b1f65e5dea59eadc21f926ff8da79ee07a);
+        bytes memory v3Init = type(MeteredAgentDelegate).creationCode;
+        assertEq(keccak256(v3Init), 0x66a9a117b6c3f8affd1ac9f241924ec35c660a2b8f68848e87d75a92ff171663);
+        assertEq(
+            vm.computeCreate2Address(v3Salt, keccak256(v3Init), FACTORY),
+            0x42e3Ea69C08D6a72f1fC098D08760b0Cd51E74BB
         );
 
         bytes memory beaconCreation = type(MeteredAgentBeacon).creationCode;
