@@ -160,9 +160,9 @@ require_hex "$(cast keccak "Metered agent delegate.v1")" "$IMPL_SALT" "implement
 require_hex "$(cast keccak "Metered agent delegate.beacon.v1")" "$BEACON_SALT" "beacon salt"
 require_hex "$(cast keccak "Metered agent delegate.proxy.v1")" "$PROXY_SALT" "proxy salt"
 
-# initcode.hex is implementation v1. The current source is the shared-cap
-# upgrade and must not be deployed at the v1 address. deploy/upgrade.sh
-# publishes that source at a new CREATE2 address.
+# initcode.hex is implementation v1. The current source is v3 and must not
+# be deployed at the v1 address. deploy/upgrade.sh publishes that source at
+# the v3 CREATE2 address.
 impl_init=$(tr -d '[:space:]' < "$ROOT/deploy/initcode.hex")
 require_hex "$(cast keccak "$impl_init")" "$IMPL_INIT_HASH" "deploy/initcode.hex"
 
@@ -232,7 +232,11 @@ verify() {
     got_owner=$(cast call "$BEACON" "owner()(address)" --rpc-url "$RPC")
     got_impl=$(cast call "$BEACON" "implementation()(address)" --rpc-url "$RPC")
     require_addr "$got_owner" "$owner" "beacon owner()" >/dev/null
-    require_addr "$got_impl" "$IMPL" "beacon implementation()" >/dev/null
+    got_impl=$(checksum "$got_impl")
+    case "$got_impl" in
+      "$IMPL"|0x49a7251b7445C59BD1B5e194982347dad65dFf7F|0x42e3Ea69C08D6a72f1fC098D08760b0Cd51E74BB) ;;
+      *) die "beacon implementation() is $got_impl, expected v1, v2, or v3" ;;
+    esac
   fi
   if has_code "$PROXY"; then
     got_beacon=$(cast call "$PROXY" "beacon()(address)" --rpc-url "$RPC")
